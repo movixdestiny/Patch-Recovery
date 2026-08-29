@@ -4,51 +4,286 @@ on:
   workflow_dispatch:
     inputs:
       RECOVERY_URL:
-        description: 'RECOVERY URL'
+        description: 'Direct URL to recovery.img or recovery.img.lz4'
         required: true
-        default: 'https://files.catbox.moe/(RECOMMENDED)'
+        type: string
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
+
+    # ---------------------------------------------------------
+    # Checkout repository
+    # ---------------------------------------------------------
     - name: Check Out
       uses: actions/checkout@v4
 
+
+    # ---------------------------------------------------------
+    # Install required packages
+    # ---------------------------------------------------------
     - name: Prepare the environment
       run: |
-        sudo apt install git wget lz4 tar openssl python3 -y
+        set -e
 
+        sudo apt-get update
+
+        sudo apt-get install -y \
+          git \
+          wget \
+          lz4 \
+          tar \
+          openssl \
+          python3 \
+          file
+
+
+    # ---------------------------------------------------------
+    # Download recovery image
+    # ---------------------------------------------------------
     - name: Fetch image from URL
       run: |
-        ls
-        pwd
-        wget ${{ github.event.inputs.RECOVERY_URL }} -O recovery.img
+        set -e
 
+        echo "========================================"
+        echo "Downloading recovery image"
+        echo "========================================"
+
+        wget \
+          --no-verbose \
+          "${{ github.event.inputs.RECOVERY_URL }}" \
+          -O recovery.img
+
+        echo
+        echo "Downloaded file:"
+        ls -lh recovery.img
+
+        echo
+        echo "File information:"
+        file recovery.img
+
+        echo
+        echo "File size:"
+        stat -c "%s bytes" recovery.img
+
+
+    # ---------------------------------------------------------
+    # Patch Process 1
+    # ---------------------------------------------------------
     - name: Patch Process-1
       run: |
-        chmod a+x script1.sh
-        chmod a+x magiskboot
-        ./script1.sh recovery.img || true
+        set -e
 
+        echo "========================================"
+        echo "PATCH PROCESS 1"
+        echo "========================================"
+
+        chmod +x script1.sh
+        chmod +x magiskboot
+
+        ./script1.sh recovery.img
+
+        echo
+        echo "Files after Process-1:"
+        ls -lah
+
+
+    # ---------------------------------------------------------
+    # Patch Process 2
+    # ---------------------------------------------------------
     - name: Patch Process-2
       run: |
-          chmod a+x script2.sh
-          ./script2.sh || true
-          python3 avbtool extract_public_key --key phh.pem --output phh.pub.bin
-          partition_size=$(stat -c%s recovery.img)
-          partition_size=$(( (partition_size + 4095) / 4096 * 4096 ))
-          python3 avbtool add_hash_footer --partition_name recovery --partition_size ${partition_size} --image r-patched.img --key phh.pem --algorithm SHA256_RSA4096
-          mkdir output && cd output
-          mv ../r-patched.img recovery.img
-          tar cvf fastbootd-recovery.tar recovery.img
-          md5sum -t fastbootd-recovery.tar >> fastbootd-recovery.tar
-          mv fastbootd-recovery.tar fastbootd-recovery.tar.md5
+        set -e
 
+        echo "========================================"
+        echo "PATCH PROCESS 2"
+        echo "========================================"
+
+        chmod +x script2.sh
+
+        ./script2.sh
+
+        echo
+        echo "Files after Process-2:"
+        ls -lah
+
+
+    # ---------------------------------------------------------
+    # Find generated patched image
+    # ---------------------------------------------------------
+    - name: Verify patched image
+      run: |
+        set -e
+
+        echo "========================================"
+        echo "VERIFY PATCHED IMAGE"
+        echo "========================================"
+
+        if [ -f "r-patched.img" ]; then
+          echo "Found: r-patched.img"
+
+        elif [ -f "recovery-patched.img" ]; then
+          echo "Found: recovery-patched.img"
+          echo "Renaming to r-patched.img..."
+
+          mv recovery-patched.img r-patched.img
+
+        else
+          echo
+          echo "ERROR: No patched recovery image was generated."
+          echo
+          echo "Available IMG files:"
+          find . -type f -name "*.img" -print
+          echo
+          exit 1
+        fi
+
+        echo
+        echo "Patched image:"
+        ls -lh r-patched.img
+
+        echo
+        echo "Patched image size:"
+        stat -c "%s bytes" r-patched.img
+
+
+    # ---------------------------------------------------------
+    # Add AVB footer
+    # ---------------------------------------------------------
+    - name: Add AVB Footer
+      run: |
+        set -e
+
+        echo "========================================"
+        echo "AVB"
+        echo "========================================"
+
+        python3 avbtool extract_public_key \
+          --key phh.pem \
+          --output phh.pub.bin
+
+        # -----------------------------------------------------
+        # IMPORTANT
+        #
+        # This value must be the REAL recovery partition size
+        # of the target device.
+        #
+        # Your previous log reported:
+        #
+        # 40980480 bytes
+        #
+        # Do NOT increase this just to make the image fit.
+        # -----------------------------------------------------
+
+        partition_size=40980480
+
+        image_size=$(stat -c%s r-patched.img)
+
+        echo
+        echo "Recovery partition : ${partition_size} bytes"
+        echo "Patched image       : ${image_size} bytes"
+
+        echo
+
+        if [ "$image_size" -ge "$partition_size" ]; then
+
+          difference=$((image_size - partition_size))
+
+          echo "========================================"
+          echo "ERROR: IMAGE TOO LARGE"
+          echo "========================================"
+
+          echo "Partition size : ${partition_size} bytes"
+          echo "Image size     : ${image_size} bytes"
+          echo "Too large by   : ${difference} bytes"
+
+          echo
+          echo "The patched image cannot fit into the"
+          echo "recovery partition with an AVB footer."
+
+          echo
+          echo "The partition size must NOT be increased"
+          echo "unless the actual device partition is larger."
+
+          exit 1
+        fi
+
+        echo "Image fits inside partition."
+        echo
+        echo "Adding AVB hash footer..."
+
+        python3 avbtool add_hash_footer \
+          --partition_name recovery \
+          --partition_size "${partition_size}" \
+          --image r-patched.img \
+          --key phh.pem \
+          --algorithm SHA256_RSA4096
+
+        echo
+        echo "AVB footer added successfully."
+
+        echo
+        echo "Final image:"
+        ls -lh r-patched.img
+
+
+    # ---------------------------------------------------------
+    # Create Odin TAR
+    # ---------------------------------------------------------
+    - name: Create Odin Package
+      run: |
+        set -e
+
+        echo "========================================"
+        echo "CREATE ODIN PACKAGE"
+        echo "========================================"
+
+        rm -rf output
+        mkdir -p output
+
+        cp r-patched.img output/recovery.img
+
+        cd output
+
+        echo "Creating TAR..."
+
+        tar -cvf fastbootd-recovery.tar recovery.img
+
+        echo
+        echo "Adding MD5..."
+
+        md5sum -t fastbootd-recovery.tar >> fastbootd-recovery.tar
+
+        mv \
+          fastbootd-recovery.tar \
+          fastbootd-recovery.tar.md5
+
+        echo
+        echo "Package created:"
+        ls -lh fastbootd-recovery.tar.md5
+
+
+    # ---------------------------------------------------------
+    # Upload artifact
+    # ---------------------------------------------------------
+    - name: Upload Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: fastbootd-recovery
+        path: output/fastbootd-recovery.tar.md5
+        if-no-files-found: error
+
+
+    # ---------------------------------------------------------
+    # Create GitHub Release
+    # ---------------------------------------------------------
     - name: Upload to Release
       uses: softprops/action-gh-release@v2
       with:
-        files: output/*.md5
+        files: output/fastbootd-recovery.tar.md5
         name: Patched-Recovery
         tag_name: ${{ github.run_id }}
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
