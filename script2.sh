@@ -93,6 +93,7 @@ echo "========================================"
 echo "PATCH"
 echo "========================================"
 
+set +e
 ../magiskboot hexpatch system/bin/recovery e10313aaf40300aa6ecc009420010034 e10313aaf40300aa6ecc0094
 ../magiskboot hexpatch system/bin/recovery eec3009420010034 eec3009420010035
 ../magiskboot hexpatch system/bin/recovery 3ad3009420010034 3ad3009420010035
@@ -114,6 +115,7 @@ echo "========================================"
 ../magiskboot hexpatch system/bin/recovery 24f0f2ea30b1681c 24f0f2ea30b9681c
 ../magiskboot hexpatch system/bin/recovery e0031f2a8e000014 200080528e000014
 ../magiskboot hexpatch system/bin/recovery 41010054a0020012f44f48a9 4101005420008052f44f48a9
+set -e
 
 echo
 echo "Recovery binary size AFTER:"
@@ -146,12 +148,12 @@ echo
 echo "new-boot.img size:"
 stat -c "%s bytes" new-boot.img
 
-cp new-boot.img "$RIMG"-patched.img
+cp new-boot.img ../r-patched.img
 
 echo
 echo "========================================"
 echo "DONE"
 echo "========================================"
 
-ls -lh "$RIMG"-patched.img
-stat -c "%s bytes" "$RIMG"-patched.img
+ls -lh ../r-patched.img
+stat -c "%s bytes" ../r-patched.img
